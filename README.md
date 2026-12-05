@@ -65,6 +65,8 @@ npm run dev
 
 `npm run desktop` launches Electron. `npm run build` produces a portable static bundle in `dist/`. `npm run dist:mac` packages an Apple Silicon ZIP; the Windows workflow builds and smoke-tests a Windows x64 ZIP. The web version is hosted at `/pocket/` on lilhwang.com. Browser and desktop use the same UI and parser. Test fixtures contain invented conversations. License: MIT.
 
+To exercise the macOS capture UI with invented messages, run `node scripts/mac-capture-smoke.cjs` on an unlocked Mac with the command runner permitted under Accessibility. The fixture opens a test room and the native save panel. The Windows workflow runs the corresponding test against the distributed executable.
+
 For a macOS checkout under iCloud Drive, keep the native build output off the synchronized volume. Finder metadata added by a file provider can invalidate signing. Build the verified ZIP in a temporary folder:
 
 ~~~sh
