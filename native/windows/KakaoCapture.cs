@@ -121,6 +121,27 @@ internal static class KakaoCapture {
         var normalized = Regex.Replace(name.Replace("&", "").Trim(), @"\s*\([A-Za-z]\)$", "").Trim();
         return normalized.Equals("Save", StringComparison.OrdinalIgnoreCase) || normalized == "저장";
     }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    static extern IntPtr SendControl(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    static extern IntPtr SendControlText(IntPtr hwnd, uint msg, IntPtr w, string text, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+    static void SetFilename(IntPtr dialog, AutomationElement edit, ValuePattern value, string path) {
+        edit.SetFocus();
+        RequireForeground(dialog);
+        var hwnd = new IntPtr(edit.Current.NativeWindowHandle);
+        if (hwnd != IntPtr.Zero && IsChild(dialog, hwnd) && ClassName(hwnd).Equals("Edit", StringComparison.OrdinalIgnoreCase)) {
+            // EM_REPLACESEL raises the edit-change notification used by the native file picker.
+            // Address only the validated filename field, including when focus changes during the driver's call.
+            IntPtr unused;
+            if (SendControl(hwnd, 0x00b1, IntPtr.Zero, new IntPtr(-1), 2, 1000, out unused) == IntPtr.Zero ||
+                SendControlText(hwnd, 0x00c2, IntPtr.Zero, path, 2, 1000, out unused) == IntPtr.Zero)
+                throw new CaptureError(4);
+        } else {
+            value.SetValue(path);
+        }
+        if (!String.Equals(value.Current.Value, path, StringComparison.OrdinalIgnoreCase)) throw new CaptureError(4);
+    }
     static void SetExportPath(IntPtr hwnd, string path) {
         var dialog = AutomationElement.FromHandle(hwnd);
         var time = Stopwatch.StartNew();
@@ -140,7 +161,8 @@ internal static class KakaoCapture {
                         && button.TryGetCurrentPattern(InvokePattern.Pattern, out invokeObj)) {
                     var value = (ValuePattern)valueObj;
                     RequireForeground(hwnd);
-                    value.SetValue(path);
+                    SetFilename(hwnd, edit, value, path);
+                    button.SetFocus();
                     if (!String.Equals(value.Current.Value, path, StringComparison.OrdinalIgnoreCase)) throw new CaptureError(4);
                     RequireForeground(hwnd);
                     ((InvokePattern)invokeObj).Invoke();
@@ -166,7 +188,7 @@ internal static class KakaoCapture {
             if (IsWindow(dialog) && IsWindowVisible(dialog)) RequireForeground(dialog);
             Thread.Sleep(80);
         }
-        throw new CaptureError(5);
+        throw new CaptureError(IsWindowVisible(dialog) ? 50 : (File.Exists(target) ? 52 : 51));
     }
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
     static extern uint GetLongPathName(string shortPath, StringBuilder longPath, int capacity);
@@ -205,10 +227,11 @@ internal static class KakaoCapture {
                 string identity = pid + ":" + process.StartTime.ToUniversalTime().Ticks + ":" + room.ToInt64();
                 try { PrepareTarget(args[0]); }
                 catch { return 7; }
+                var target = Path.Combine(DirectoryPath(Path.GetDirectoryName(args[0])), "conversation.txt");
                 SendExportShortcut(room);
                 var dialog = WaitForDialog(room, pid);
-                SetExportPath(dialog, args[0]);
-                WaitForFile(dialog, args[0]);
+                SetExportPath(dialog, target);
+                WaitForFile(dialog, target);
                 Console.WriteLine(identity + "\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes(title)));
                 return 0;
             }

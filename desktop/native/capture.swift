@@ -101,15 +101,19 @@ func sameWindowID(pid: pid_t, window: Element, title: String) -> String? {
               abs(frame.width - box.width) <= 1, abs(frame.height - box.height) <= 1 else { return nil }
         return item[kCGWindowNumber as String] as? NSNumber
     }
-    return matches.count == 1 ? "\(pid)/\(matches[0])/\(title)" : nil
+    return matches.count == 1 ? "\(pid)/\(matches[0])/\(title.prefix(200))" : nil
 }
-func key(_ code: CGKeyCode, flags: CGEventFlags = [], pid: pid_t) throws {
+// A hosted AppKit save sheet receives standard navigation through the HID event
+// path. Validate the exact focused AX surface immediately before each key pair.
+// The destination itself is set directly on its verified AX text field.
+func navigationKey(_ code: CGKeyCode, flags: CGEventFlags = [], checkFocus: () throws -> Void) throws {
     guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { throw Stop.panel }
     down.flags = flags
     up.flags = flags
-    down.postToPid(pid)
-    up.postToPid(pid)
+    try checkFocus()
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
 }
 
 func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
@@ -196,9 +200,13 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
         guard try surfaces().contains(where: { CFEqual($0, panel) || descendants($0, of: panel) }) else { throw Stop.changed }
     }
     try panelPresent()
-    // Standard macOS Go to Folder command, only after positively identifying
-    // NSSavePanel. Key events target this process, never the global keyboard.
-    try key(5, flags: [.maskCommand, .maskShift], pid: pid)
+    // Standard macOS Go to Folder command, on the identified NSSavePanel.
+    try navigationKey(5, flags: [.maskCommand, .maskShift]) {
+        try panelPresent()
+        guard let current = element(app, kAXFocusedUIElementAttribute),
+              descendants(current, of: panel) else { throw Stop.changed }
+        try front()
+    }
     let field: Element = try wait(.destination) {
         try front()
         guard let field = element(app, kAXFocusedUIElementAttribute),
@@ -213,9 +221,29 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     }
     guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, folder.path as CFString) == .success,
           text(field, kAXValueAttribute) == folder.path else { throw Stop.destination }
-    try front()
-    guard let focusedField = element(app, kAXFocusedUIElementAttribute), CFEqual(focusedField, field) else { throw Stop.changed }
-    try key(36, pid: pid)
+    // Wait until the system's folder-completion list actually offers the exact
+    // path. Confirming early can leave the user in the previous directory.
+    let folderSheet: Element = try wait(.destination) {
+        let w = try focused()
+        guard role(w) == "AXSheet" || text(w, kAXSubroleAttribute) == "AXSystemDialog",
+              descendants(field, of: w), !CFEqual(w, panel) else { return nil }
+        let tables = controls(w).filter { role($0) == "AXTable" }
+        for table in tables {
+            for row in children(table).prefix(12) where role(row) == "AXRow" {
+                for cell in children(row) {
+                    if children(cell).contains(where: { role($0) == "AXList" && text($0, kAXIdentifierAttribute) == folder.path }) {
+                        return w
+                    }
+                }
+            }
+        }
+        return nil
+    }
+    try navigationKey(36) {
+        guard CFEqual(try focused(), folderSheet), let focusedField = element(app, kAXFocusedUIElementAttribute),
+              CFEqual(focusedField, field), text(field, kAXValueAttribute) == folder.path else { throw Stop.changed }
+        try front()
+    }
     let save: Element = try wait(.destination) {
         try panelPresent()
         let nodes = controls(panel)
@@ -230,7 +258,18 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
         return namedControl(nodes, ["AXButton"], saveNames)
     }
     try panelPresent()
+    guard let current = element(app, kAXFocusedUIElementAttribute), descendants(current, of: panel) else { throw Stop.changed }
     try press(save)
+    // Restore only the settings window this capture opened. A user changing
+    // focus, a pending sheet, or a slow export leaves it alone.
+    _ = try? wait(.panel, 3) { () -> Bool? in
+        try front()
+        guard let w = try? focused(), CFEqual(w, settingsWindow), children(w).allSatisfy({ role($0) != "AXSheet" }),
+              let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles),
+              files.contains(where: { ["txt", "csv"].contains($0.pathExtension.lowercased()) }) else { return nil }
+        if let close = element(w, kAXCloseButtonAttribute), enabled(close) { try press(close) }
+        return true
+    }
     var result: [String: Any] = ["ok": true, "name": String(name.prefix(200))]
     if let id = identity { result["identity"] = id }
     return result
@@ -245,7 +284,12 @@ let result: [String: Any]
 do {
     guard CommandLine.arguments.count == 2 else { throw Stop.destination }
     let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-    guard folder.lastPathComponent.hasPrefix("pocket-relay-chat-") else { throw Stop.destination }
+    let attributes = try FileManager.default.attributesOfItem(atPath: folder.path)
+    guard folder.lastPathComponent.hasPrefix("pocket-relay-chat-"),
+          attributes[.type] as? FileAttributeType == .typeDirectory,
+          (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+          (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700,
+          try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty else { throw Stop.destination }
     result = try capture(folder, bundle: targetBundle)
 } catch {
     result = ["ok": false, "reason": (error as? Stop)?.rawValue ?? Stop.controls.rawValue]

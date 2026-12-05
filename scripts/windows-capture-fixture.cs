@@ -77,8 +77,18 @@ internal sealed class CaptureFixture : Form {
         if (keys == (Keys.Control | Keys.S)) {
             saves++;
             using (var dialog = new SaveFileDialog { Filter = "Text|*.txt", FileName = "Fixture-conversation.txt" }) {
-                if (dialog.ShowDialog(this) == DialogResult.OK) {
-                    File.WriteAllText(dialog.FileName, "[테스트] [오전 9:00] synthetic-export-fixture", Encoding.Unicode);
+                dialog.FileOk += delegate {
+                    Console.WriteLine("Synthetic file picker FileOk: name=" + Path.GetFileName(dialog.FileName) +
+                        ", expected directory=" + (Path.GetFileName(Path.GetDirectoryName(dialog.FileName)) ?? "").StartsWith("pocket-relay-room-"));
+                };
+                var result = dialog.ShowDialog(this);
+                Console.WriteLine("Synthetic file picker result: " + result);
+                if (result == DialogResult.OK) {
+                    var parent = Path.GetFileName(Path.GetDirectoryName(dialog.FileName)) ?? "";
+                    if (Path.GetFileName(dialog.FileName) == "conversation.txt" && parent.StartsWith("pocket-relay-room-")) {
+                        File.WriteAllText(dialog.FileName, "[테스트] [오전 9:00] synthetic-export-fixture", Encoding.Unicode);
+                        Console.WriteLine("Synthetic file written in the expected capture directory.");
+                    }
                 }
             }
             return true;
