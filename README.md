@@ -30,6 +30,8 @@
 
 **연결 도구**에서 연습 서버로 먼저 시도하거나 HTTPS Streamable HTTP MCP URL을 입력합니다. 인증이 필요하면 개인 Bearer 토큰을 입력할 수 있습니다. 원격 도구 이름·입력값을 미리 보고 실행합니다. 연결과 도구 탐색은 서버에 네트워크 요청을 보냅니다. 원격 서버는 브라우저의 CORS 정책을 지원해야 하며 웹 작업실의 origin은 `https://lilhwang.com`, 데스크톱의 origin은 `pocket://app`입니다. OAuth 대화형 로그인 및 원격 stdio 명령 실행은 지원 범위 밖입니다.
 
+처음 외부 서버를 써 본다면 URL에 `https://learn.microsoft.com/api/mcp`를 입력하고 토큰 칸을 비워 두세요. **연결 → microsoft_docs_search**를 선택해 Microsoft 문서에 대한 검색어를 입력하고, 전송할 입력을 확인한 뒤 실행합니다. 공개 문서 검색을 해보는 데 카카오톡 대화가 필요하지 않습니다.
+
 ### 다른 AI에서 선택한 파일 읽기
 
 Node.js 24 환경에서 아래 개발 설치의 `npm ci`까지 마친 뒤, stdio MCP를 지원하는 AI 앱의 설정에 다음 예시를 추가합니다. 절대 경로는 이 컴퓨터의 실제 경로로 바꿉니다. GUI 앱에서 Node를 찾지 못하면 `command`에도 node 실행 파일의 절대 경로를 넣습니다.
