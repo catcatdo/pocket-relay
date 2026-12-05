@@ -1,5 +1,6 @@
 import './styles.css';
 import {parseChat, decodeChatFile, makeChatPrompt, findFollowUps, answerChat} from './chat.js';
+import {RoomLibrary} from './rooms.js';
 import {planRequest} from './actions.js';
 import {connectMcp} from './mcp.js';
 
@@ -68,7 +69,8 @@ const sample = [
   '[지우] [오전 10:35] 다음 회의는 금요일 오후 2시가 어떨까요?',
   '[민서] [오전 10:39] 좋아요. 그 전에 초안을 검토해 주세요.'
 ].join('\n');
-let messages = [], source = '', filtered = [], selected = new Set(), page = 0;
+const library = new RoomLibrary();
+let messages = [], filtered = [], selected = new Set(), page = 0;
 let chatVersion = 0, apiKey = '', connection = null, currentTool = null;
 let connectBusy = false, toolVersion = 0, questionMode = 'ai', questionScope = [];
 let toolScope = [], readers = [], rawArgs = null, reviewed = null, resultText = '';
@@ -88,51 +90,107 @@ function clearToolDraft() {
   $('tool-editor').hidden = true; $('tool-fields').replaceChildren();
   $('tool-output').hidden = true; $('tool-result').textContent = '';
 }
-function resetState() {
-  messages = []; source = ''; filtered = []; selected = new Set(); page = 0; chatVersion++;
+function invalidateScope() {
+  selected = new Set(); page = 0; chatVersion++;
   questionScope = []; reviewed = null; $('question').value = ''; $('review-data').textContent = '';
-  $('text-filter').value = $('from-date').value = $('to-date').value = '';
-  $('speaker-filter').replaceChildren(new Option('참여자 전체',''));
-  $('paste-input').value = ''; $('messages').replaceChildren(); $('source-meta').textContent = '';
+  closeDialog('review-dialog'); closeDialog('ask-dialog');
   clearRenderedOutput(); clearToolDraft();
 }
-function takeImport(text,name) {
-  const data = parseChat(text);
-  if (!data.messages.length) throw new Error('메시지 형식을 인식하지 못했습니다. 날짜, 시간, 참여자 이름이 포함된 카카오톡 내보내기 내용을 사용하세요.');
-  closeDialog('review-dialog'); closeDialog('ask-dialog'); closeDialog('import-dialog');
-  resetState();
-  messages = data.messages; source = name || '붙여넣은 대화';
+function showRooms(roomId, preserveFilters = false) {
+  invalidateScope();
+  const rooms = [...library.rooms.values()];
+  const picker = $('room-filter');
+  picker.replaceChildren(new Option('모든 방 함께 보기 (' + rooms.length + ')', ''));
+  for (const room of rooms) picker.append(new Option(room.name, room.id));
+  picker.value = roomId;
+  const room = library.rooms.get(roomId);
+  messages = library.rows(roomId);
+  const speaker = preserveFilters ? $('speaker-filter').value : '';
+  if (!preserveFilters) $('text-filter').value = $('from-date').value = $('to-date').value = '';
   const people = [...new Set(messages.map(m => m.speaker).filter(Boolean))].sort((a,b) => a.localeCompare(b,'ko'));
-  for (const speaker of people) $('speaker-filter').append(new Option(speaker,speaker));
-  $('source-meta').textContent = source+' · '+data.format+' · 메시지 '+messages.length.toLocaleString()+'개'+(people.length ? ' · 참여자 '+people.length+'명' : '');
-  $('welcome').hidden = true; $('conversation').hidden = false;
-  showPage(false); updateFilters();
-  feedback('chat-status','대화를 열었습니다.');
+  $('speaker-filter').replaceChildren(new Option('참여자 전체',''));
+  for (const name of people) $('speaker-filter').append(new Option(name, name));
+  if (people.includes(speaker)) $('speaker-filter').value = speaker;
+  const total = '메시지 ' + messages.length.toLocaleString() + '개';
+  $('source-meta').textContent = room ? [room.name, room.partial ? '부분 가져오기' : room.format, total, people.length ? '참여자 '+people.length+'명' : ''].filter(Boolean).join(' · ')
+    : '채팅방 ' + rooms.length + '개 · ' + total;
+  $('clear-chat').textContent = room ? '이 방 닫기' : '모든 방 닫기';
+  $('welcome').hidden = rooms.length > 0;
+  $('conversation').hidden = !rooms.length;
+  updateFilters();
+}
+$('room-filter').onchange = e => showRooms(e.target.value);
+function addImport(payload) {
+  return library.add(payload, parseChat(payload.text));
+}
+function finishImport(roomId, status, preserveFilters = false) {
+  closeDialog('import-dialog');
+  $('paste-input').value = $('paste-name').value = '';
+  showPage(false); showRooms(roomId, preserveFilters);
+  feedback('chat-status', status);
   $('conversation-title').focus();
+}
+function takeImport(payload) {
+  const active = $('room-filter').value;
+  if (payload.background && ![...library.rooms.values()].some(room => room.sourceId === payload.sourceId)) return;
+  const {room, added, isNew} = addImport(payload);
+  const status = isNew ? '‘' + room.name + '’ 방을 추가했습니다.' : (added ? '‘' + room.name + '’에 메시지 ' + added + '개를 추가했습니다.' : '‘' + room.name + '’에는 새로 가져올 메시지가 없습니다.');
+  if (payload.background) {
+    if (added && (!active || active === room.id)) {
+      showRooms(active, true);
+      feedback('chat-status', status);
+    }
+    return;
+  }
+  if (!isNew && !added && active === room.id) {
+    feedback('chat-status', status);
+    return;
+  }
+  finishImport(room.id, status, !isNew && $('room-filter').value === room.id);
 }
 function openImport(message='') { feedback('import-status',message); openDialog('import-dialog'); }
 $('open-import').onclick = () => openImport();
 $('open-paste').onclick = () => {openImport(); $('paste-input').focus();};
-$('load-sample').onclick = () => takeImport(sample,'샘플 기획 회의');
+$('load-sample').onclick = () => takeImport({text:sample,name:'샘플 기획 회의',sourceId:'sample',kind:'sample'});
 $('pick-file').onclick = $('pick-another').onclick = () => $('file-input').click();
-async function importFile(file) {
-  if (!file) return;
-  try {
-    if (!/\.txt$/i.test(file.name)) throw new Error('카카오톡에서 내보낸 .txt 파일을 선택해 주세요.');
-    if (file.size > 10*1024*1024) throw new Error('10MB 이하의 텍스트 파일을 선택해 주세요.');
-    takeImport(decodeChatFile(await file.arrayBuffer()),file.name);
-  } catch (err) { openImport(); feedback('import-status',err.message,true); }
+async function importFiles(files) {
+  if (!files.length) return;
+  const results = [], errors = [];
+  for (const file of files) {
+    try {
+      if (!/\.(txt|csv)$/i.test(file.name)) throw new Error('TXT 또는 CSV 파일을 선택해 주세요.');
+      if (file.size > 10*1024*1024) throw new Error('파일당 10MB 이하로 선택해 주세요.');
+      const bytes = await file.arrayBuffer();
+      // Browsers do not expose a file's path. Only auto-match exact reimports of
+      // the same named contents; separate files often have generic export names.
+      let sourceId;
+      if (globalThis.crypto?.subtle) {
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        sourceId = 'browser-file:' + file.name + ':' + Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
+      }
+      results.push(addImport({text:decodeChatFile(bytes), name:file.name, sourceId, kind:'file'}));
+    } catch (err) { errors.push(file.name+' · '+err.message); }
+  }
   $('file-input').value = '';
+  if (results.length) {
+    const last = results[results.length-1];
+    const total = results.reduce((sum,{added}) => sum+added, 0);
+    finishImport(results.length > 1 ? '' : last.room.id, '파일 ' + results.length + '개에서 새 메시지 ' + total.toLocaleString() + '개를 가져왔습니다.');
+  }
+  if (errors.length) {
+    openImport();
+    feedback('import-status', errors.join(' / '), true);
+  }
 }
-$('file-input').onchange = e => importFile(e.target.files[0]);
+$('file-input').onchange = e => importFiles([...e.target.files]);
 for (const zone of [$('drop-zone'),$('conversation')]) {
   zone.ondragover = e => {e.preventDefault(); zone.classList.add('dragging');};
   zone.ondragleave = () => zone.classList.remove('dragging');
-  zone.ondrop = e => {e.preventDefault(); zone.classList.remove('dragging'); importFile(e.dataTransfer.files[0]);};
+  zone.ondrop = e => {e.preventDefault(); zone.classList.remove('dragging'); importFiles([...e.dataTransfer.files]);};
 }
 $('paste-form').onsubmit = e => {
   e.preventDefault();
-  try { takeImport($('paste-input').value,'붙여넣은 대화'); }
+  try { takeImport({text:$('paste-input').value, name:$('paste-name').value.trim() || '붙여넣은 대화', kind:'clipboard'}); }
   catch (err) { feedback('import-status',err.message,true); }
 };
 $('read-clipboard').onclick = async () => {
@@ -144,7 +202,16 @@ $('read-clipboard').onclick = async () => {
   } catch { feedback('import-status','클립보드를 읽을 수 없습니다. 입력란에 직접 붙여넣어 주세요.',true); $('paste-input').focus(); }
 };
 $('clear-chat').onclick = () => {
-  resetState(); $('conversation').hidden = true; $('welcome').hidden = false; feedback('chat-status','이 탭에서 대화와 분석 결과를 비웠습니다.'); $('pick-file').focus();
+  const roomId = $('room-filter').value;
+  if (roomId) library.rooms.delete(roomId);
+  else {
+    if (!window.confirm('이 창에서 가져온 모든 방과 분석 결과를 비울까요?')) return;
+    library.rooms.clear();
+  }
+  const remaining = [...library.rooms.keys()];
+  showRooms(remaining.length === 1 ? remaining[0] : '');
+  feedback('chat-status', roomId ? '이 방을 닫았습니다.' : '모든 채팅방을 비웠습니다.');
+  (remaining.length ? $('room-filter') : $('pick-file')).focus();
 };
 function updateFilters() {
   const text = $('text-filter').value.trim().toLocaleLowerCase(), speaker = $('speaker-filter').value;
@@ -175,7 +242,9 @@ function renderMessages() {
     const row = el('label',null,'msg'), box = el('input');
     box.type = 'checkbox'; box.checked = selected.has(id); box.setAttribute('aria-label',m.speaker+' '+m.time+' 메시지 선택');
     box.onchange = () => { if(box.checked) selected.add(id); else selected.delete(id); updateSelection(); };
-    const body = el('span'); body.append(el('b',m.speaker || '원문'),el('time',m.time),el('p',m.text));
+    const body = el('span');
+    if (!$('room-filter').value) body.append(el('small',m.room,'message-room'));
+    body.append(el('b',m.speaker || '원문'),el('time',m.time),el('p',m.text));
     row.append(box,body); items.append(row);
   }
   if (!filtered.length) items.append(el('p','조건에 맞는 대화가 없습니다. 검색어나 필터를 변경해 주세요.','field-help'));
@@ -198,10 +267,10 @@ function showOutput(title,content,text) {
 $('followups').onclick = () => {
   const rows = getScope(); if (!rows) return;
   const found = findFollowUps(rows), list = el('ul',null,'output-list');
-  for (const m of found.slice(0,100)) {const li = el('li');li.append(el('b',[m.speaker || '원문',m.date,m.time].filter(Boolean).join(' · ')),document.createTextNode(m.text));list.append(li);}
+  for (const m of found.slice(0,100)) {const li = el('li');li.append(el('b',[m.room,m.speaker || '원문',m.date,m.time].filter(Boolean).join(' · ')),document.createTextNode(m.text));list.append(li);}
   if (!found.length) list.append(el('li','선택한 범위에서 할 일·질문 표현을 찾지 못했습니다.'));
   else if (found.length>100) list.append(el('li','화면에는 처음 100개를 표시합니다. 복사하면 전체 결과를 가져갈 수 있습니다.'));
-  const summary = found.map(m=>[m.date,m.time,m.speaker,m.text].join(' ')).join('\n');
+  const summary = found.map(m=>[m.room,m.date,m.time,m.speaker,m.text].join(' ')).join('\n');
   showOutput('할 일과 질문 · '+found.length+'개',list,summary || '해당 표현을 찾지 못했습니다.');
 };
 async function copy(text) {
@@ -224,7 +293,7 @@ function beginQuestion(mode) {
   $('ask-title').textContent = mode==='copy' ? 'AI에 붙여넣을 대화 복사' : 'AI에게 물어보기';
   $('question').required = mode!=='copy'; $('question').placeholder = mode==='copy' ? '선택 사항 · 비워 두면 핵심 내용과 일정을 정리합니다.' : '다음 회의 전에 무엇을 준비해야 해?';
   $('question-next').textContent = mode==='copy' ? '복사 내용 확인' : '전송 내용 확인';
-  $('ask-scope').textContent = whichScope()+' '+rows.length+'개 · '+(mode==='copy' ? '복사한 뒤 사용 중인 AI에 붙여넣으세요.' : '다음 화면에서 Google에 보낼 원문을 확인하세요.');
+  $('ask-scope').textContent = whichScope()+' '+rows.length+'개 · '+new Set(rows.map(m=>m.room)).size+'개 방 · '+(mode==='copy' ? '복사한 뒤 사용 중인 AI에 붙여넣으세요.' : '다음 화면에서 Google에 보낼 원문을 확인하세요.');
   feedback('ask-status'); openDialog('ask-dialog');
 }
 $('copy-prompt').onclick = () => beginQuestion('copy'); $('ask-ai').onclick = () => beginQuestion('ai');
@@ -236,7 +305,7 @@ $('question-form').onsubmit = e => {
   if (!copying && !apiKey) {feedback('ask-status','개인 Gemini 키가 필요합니다. AI 설정에서 키를 추가한 뒤 다시 눌러 주세요.',true);openDialog('settings-dialog');return;}
   if (!copying && prompt.length>48000) {feedback('ask-status','48,000자 이하로 메시지를 줄인 후 다시 시도하세요.',true);return;}
   closeDialog('ask-dialog');
-  review(copying ? '복사할 내용' : 'Google에 보낼 내용', copying ? '아래 내용을 복사한 뒤 사용 중인 AI에 붙여넣으세요.' : '질문, 발신자, 날짜와 선택한 메시지 원문이 Gemini에 전송됩니다.',
+  review(copying ? '복사할 내용' : 'Google에 보낼 내용', copying ? '아래 내용을 복사한 뒤 사용 중인 AI에 붙여넣으세요.' : '질문, 방 이름, 발신자, 날짜와 선택한 메시지 원문이 Gemini에 전송됩니다.',
     prompt,copying ? '대화 복사' : 'Google에 전송', async () => {
       if(copying){await copy(prompt);feedback('chat-status','복사했습니다. 사용 중인 AI에 붙여넣으세요.');return;}
       const answer=await answerChat({messages:rows,question,apiKey});
@@ -314,7 +383,7 @@ $('send-tools').onclick=()=>{
   (connection?$('tools-list').querySelector('button'):$('server-url'))?.focus();
 };
 function scopeText() {
-  return toolScope.map(({date,time,speaker,text})=>'['+[date,time].filter(Boolean).join(' ')+'] '+speaker+': '+text).join('\n');
+  return toolScope.map(({room,date,time,speaker,text})=>'['+[room,date,time].filter(Boolean).join(' ')+'] '+speaker+': '+text).join('\n');
 }
 function parseJSON(value,what) {
   try {return JSON.parse(value);}
@@ -397,9 +466,43 @@ $('tool-form').onsubmit=e=>{
 };
 const desktop=window.pocketRelay ?? window.pocketDesktop;
 if(typeof desktop?.onImport==='function'){
-  $('native-hint').hidden = !/Mac/.test(navigator.platform);
-  desktop.onImport(({text,name})=>{
-    try{takeImport(text,name);}
-    catch(err){openImport();feedback('import-status',err.message,true);}
+  desktop.onImport(payload => {
+    try { takeImport(payload); }
+    catch(err) { openImport(); feedback('import-status',err.message,true); }
   });
+}
+
+const capturePlatform = desktop?.capturePlatform;
+if (capturePlatform === 'darwin' || capturePlatform === 'win32') {
+  const toggle = $('capture-toggle');
+  const isMac = capturePlatform === 'darwin';
+  let captureEnabled = false;
+  toggle.hidden = false; toggle.disabled = true;
+  $('capture-panel').hidden = false;
+  function showCaptureState(state) {
+    captureEnabled = state.enabled;
+    toggle.setAttribute('aria-pressed', String(captureEnabled));
+    toggle.textContent = captureEnabled ? '단축키 끄기' : '단축키 켜기';
+    $('capture-help').textContent = '카카오톡에서 방을 열고 ' + state.shortcut + '를 누르세요.' +
+      (isMac ? ' 메뉴 막대의 Pocket Relay 아이콘을 클릭해도 됩니다.' : '') + ' 다른 방을 추가하면 함께 검색할 수 있습니다.';
+    feedback('capture-status', state.message);
+    toggle.disabled = false;
+  }
+  async function captureState(change) {
+    toggle.disabled = true;
+    try {
+      showCaptureState(await (change ? desktop.setCaptureEnabled(!captureEnabled) : desktop.getCaptureState()));
+    } catch {
+      $('capture-help').textContent = '열린 채팅방 가져오기를 설정하지 못했습니다.';
+      feedback('capture-status','잠시 뒤 다시 시도하거나 파일로 가져와 주세요.',true);
+      toggle.disabled = false;
+    }
+  }
+  toggle.onclick = () => captureState(true);
+  void captureState(false);
+  window.addEventListener('focus', () => { if (!toggle.disabled) void captureState(false); });
+} else if (!desktop) {
+  $('capture-panel').hidden = false;
+  $('capture-help').textContent = '컴퓨터 앱에서는 카카오톡에서 채팅방을 열고 단축키로 바로 가져올 수 있습니다.';
+  $('capture-download').hidden = false;
 }

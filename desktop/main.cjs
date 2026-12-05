@@ -1,6 +1,8 @@
-const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, protocol, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, session, shell, systemPreferences, Tray } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+
+const { createRoomCapture, sourceId } = require('./room-capture.cjs');
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const START_URL = 'pocket://app/';
@@ -27,11 +29,12 @@ const MIME = {
 
 let win;
 let rendererReady = false;
-let pendingImport;
+const pendingImports = [];
+let roomCapture;
 let watchedFile;
 let watcher;
 let watchTimer;
-let importSequence = 0;
+let windowGeneration = 0;
 let sessionRef;
 let allowGlobalImport = false;
 
@@ -88,8 +91,11 @@ function decodeConversation(bytes) {
   return text;
 }
 
+function isChatFile(filename) {
+  return /\.(txt|csv)$/i.test(filename);
+}
 async function loadConversation(filename) {
-  if (path.extname(filename).toLowerCase() !== '.txt') throw new Error('내보낸 .txt 파일을 선택해 주세요.');
+  if (!isChatFile(filename)) throw new Error('내보낸 TXT 또는 CSV 파일을 선택해 주세요.');
   const handle = await fs.promises.open(filename, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW || 0));
   try {
     const info = await handle.stat();
@@ -122,7 +128,7 @@ function deliver(payload, focus) {
   if (win && !win.isDestroyed() && rendererReady) {
     win.webContents.send('pocket:deliver-import', payload);
   } else {
-    pendingImport = payload;
+    pendingImports.push(payload);
   }
 }
 
@@ -133,7 +139,6 @@ function showFailure(message) {
 
 function importClipboard() {
   // Only native menu clicks and the explicit keyboard actions reach this read.
-  ++importSequence;
   focusWorkspace();
   const text = clipboard.readText();
   if (!text.trim()) return showFailure('클립보드에 먼저 대화 내용을 복사해 주세요.');
@@ -142,18 +147,19 @@ function importClipboard() {
     stopWatching();
     installMenu();
   }
-  deliver({ name: '클립보드', text }, true);
+  deliver({ name: '클립보드', text, kind: 'clipboard' }, true);
 }
 
 async function importFile(filename, focus = true) {
-  const sequence = ++importSequence;
+  const generation = windowGeneration;
   try {
     const payload = await loadConversation(filename);
-    if (sequence !== importSequence) return false;
-    deliver(payload, focus);
+    if (generation !== windowGeneration || (!focus && watchedFile !== filename)) return false;
+    const identity = process.platform === 'win32' ? path.resolve(filename).toLowerCase() : path.resolve(filename);
+    deliver({...payload, sourceId: sourceId('file', identity), kind: 'file', background: !focus}, focus);
     return true;
   } catch (error) {
-    if (sequence === importSequence && focus) {
+    if (generation === windowGeneration && focus) {
       const unsupported = Boolean(error.code) || error instanceof TypeError;
       const message = unsupported ? '파일을 읽을 수 없습니다. UTF-8, UTF-16 또는 CP949로 내보낸 텍스트 파일인지 확인해 주세요.' : error.message;
       showFailure(message);
@@ -197,13 +203,14 @@ async function chooseFile(watch) {
   focusWorkspace();
   const result = await dialog.showOpenDialog(win, {
     title: watch ? '변경을 감지할 내보내기 파일 선택' : '카카오톡 내보내기 파일 열기',
-    properties: ['openFile'], filters: [{ name: 'Text', extensions: ['txt'] }]
+    properties: watch ? ['openFile'] : ['openFile', 'multiSelections'], filters: [{ name: 'Chat', extensions: ['txt', 'csv'] }]
   });
   if (result.canceled || !result.filePaths.length) return;
-  const file = result.filePaths[0];
   stopWatching();
   installMenu();
-  if (await importFile(file) && watch) watchSelectedFile(file);
+  for (const file of result.filePaths) {
+    if (await importFile(file) && watch) watchSelectedFile(file);
+  }
 }
 
 function toggleGlobalImport(checked) {
@@ -231,7 +238,7 @@ function installMenu() {
       { type: 'separator' },
       { label: '내가 고른 파일 변경 감지…', click: () => chooseFile(true) },
       { label: watchedFile ? '변경 감지 중지 · ' + path.basename(watchedFile) : '변경 감지 중지', enabled: !!watchedFile,
-        click: () => { ++importSequence; stopWatching(); installMenu(); } },
+        click: () => { stopWatching(); installMenu(); } },
       { type: 'separator' },
       { label: '다른 앱에서도 가져오기 단축키 사용 (' + (isMac ? '⌘⌥⇧K' : 'Ctrl+Alt+Shift+K') + ')',
         type: 'checkbox', checked: allowGlobalImport, click: item => toggleGlobalImport(item.checked) },
@@ -273,9 +280,9 @@ function createWindow() {
   });
   win.once('ready-to-show', () => win?.show());
   win.on('closed', () => {
-    ++importSequence;
+    ++windowGeneration;
     stopWatching();
-    pendingImport = undefined;
+    pendingImports.length = 0;
     win = undefined;
     rendererReady = false;
     installMenu();
@@ -307,21 +314,27 @@ ipcMain.on('pocket:ready-for-import', (event) => {
   if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
       !isLocalPage(event.senderFrame.url)) return;
   rendererReady = true;
-  if (pendingImport) {
-    const payload = pendingImport;
-    pendingImport = undefined;
-    deliver(payload, false);
-  }
+  for (const payload of pendingImports.splice(0)) deliver(payload, false);
 });
 
-let launchFile;
+function trustedPage(event) {
+  return win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame &&
+    isLocalPage(event.senderFrame.url);
+}
+ipcMain.handle('pocket:capture-state', event => trustedPage(event) ? roomCapture.status() : null);
+ipcMain.handle('pocket:enable-capture', (event, value) => {
+  if (!trustedPage(event) || !win.isFocused() || typeof value !== 'boolean') return null;
+  return roomCapture.setEnabled(value);
+});
+
+const launchFiles = [];
 function openUserFile(filename) {
   if (app.isReady() && sessionRef) {
     stopWatching();
     installMenu();
     void importFile(filename);
   } else {
-    launchFile = filename;
+    launchFiles.push(filename);
   }
 }
 
@@ -330,25 +343,46 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on('open-file', (event, filename) => { event.preventDefault(); openUserFile(filename); });
   app.on('second-instance', (_event, args, cwd) => {
-    const file = args.find(arg => !arg.startsWith('-') && path.extname(arg).toLowerCase() === '.txt');
-    if (file) openUserFile(path.resolve(cwd, file));
+    const files = args.filter(arg => !arg.startsWith('-') && isChatFile(arg));
+    if (files.length) for (const file of files) openUserFile(path.resolve(cwd, file));
     else if (sessionRef) focusWorkspace();
   });
   app.whenReady().then(() => {
+    roomCapture = createRoomCapture({
+      platform: process.platform, globalShortcut,
+      preferencesPath: path.join(app.getPath('userData'), 'room-shortcut.json'),
+      requestAccessibility: () => systemPreferences.isTrustedAccessibilityClient(true),
+      makeStatusItem: click => {
+        const image = nativeImage.createFromPath(path.join(__dirname, 'roomTemplate.png'));
+        image.setTemplateImage(true);
+        const item = new Tray(image);
+        item.setToolTip('Pocket Relay · 열린 카카오톡 채팅방 가져오기 (⌘⌥K)');
+        item.on('click', click);
+        return item;
+      },
+      capture: async () => {
+        if (process.platform === 'darwin') return require('./capture-mac.cjs').captureFrontRoom();
+        const room = await require('./kakao-windows.cjs').captureWindowsRoom({loadConversation});
+        return {...room, identity: room.roomKey};
+      },
+      deliver: payload => deliver(payload, true),
+      showFailure: message => { focusWorkspace(); showFailure(message); }
+    });
     sessionRef = session.fromPartition('pocket-relay-session');
     setPermissions(sessionRef);
     sessionRef.on('will-download', event => event.preventDefault());
     sessionRef.protocol.handle('pocket', serveAsset);
     installMenu();
     createWindow();
-    const initialFile = launchFile || process.argv.slice(1).find(arg => !arg.startsWith('-') && path.extname(arg).toLowerCase() === '.txt');
-    if (initialFile) openUserFile(path.resolve(initialFile));
-    launchFile = undefined;
+    roomCapture.restore();
+    const initialFiles = [...launchFiles.splice(0), ...process.argv.slice(1).filter(arg => !arg.startsWith('-') && isChatFile(arg))];
+    for (const filename of new Set(initialFiles.map(arg => path.resolve(arg)))) openUserFile(filename);
     app.on('activate', () => { if (!win) createWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('will-quit', () => {
     stopWatching();
+    roomCapture?.dispose();
     if (allowGlobalImport) globalShortcut.unregister(GLOBAL_IMPORT);
   });
 }

@@ -18,9 +18,9 @@ async function temporary(t) {
   return dir;
 }
 
-async function connect(t, file) {
+async function connect(t, ...files) {
   const client = new Client({ name: 'fixture-client', version: '1.0' });
-  const transport = new StdioClientTransport({ command: process.execPath, args: [command, file], stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [command, ...files], stderr: 'pipe' });
   await client.connect(transport);
   t.after(() => client.close());
   return client;
@@ -82,4 +82,17 @@ test('CLI fails without a selected regular text file of allowed size', async t =
   for (const args of [[], [join(dir, 'other.bin')], [largeFile], [directory]]) {
     await assert.rejects(run(process.execPath, [command, ...args]), err => err.code === 1 && err.stdout === '' && err.stderr.length > 0);
   }
+});
+
+test('multiple chosen rooms can be queried together or scoped by room ID, even with matching names', async t => {
+  const base = await temporary(t);
+  await mkdir(join(base, 'also'));
+  const one = join(base, 'chat.csv'), two = join(base, 'also', 'chat.csv');
+  await writeFile(one, 'Date,User,Message\n2026-12-06 10:14:00,Lee,Plan A');
+  await writeFile(two, 'Date,User,Message\n2026-12-06 10:15:00,Lee,Plan B');
+  const client = await connect(t, one, two, two);
+  const query = async (name, args={}) => (await client.callTool({name, arguments: args})).structuredContent;
+  assert.deepEqual((await query('chat_overview')).rooms.map(r=>r.id), [1,2]);
+  assert.equal((await query('search_messages', {query:'Plan'})).totalMatches, 2);
+  assert.deepEqual((await query('read_messages', {roomId:2})).messages.map(m=>[m.roomId,m.room,m.text]), [[2,'chat.csv','Plan B']]);
 });

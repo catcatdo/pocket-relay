@@ -7,3 +7,5 @@ release/
 !.env.example
 .DS_Store
 test-results/
+desktop/native/relay-kakao-mac
+.native-win/

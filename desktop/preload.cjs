@@ -1,11 +1,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pocketRelay', {
+  capturePlatform: process.platform,
+  getCaptureState: () => ipcRenderer.invoke('pocket:capture-state'),
+  setCaptureEnabled: enabled => ipcRenderer.invoke('pocket:enable-capture', enabled === true),
   onImport(callback) {
     if (typeof callback !== 'function') throw new TypeError('An import callback is required');
     const listener = (_event, payload) => {
       if (typeof payload?.text === 'string' && typeof payload?.name === 'string') {
-        callback({ text: payload.text, name: payload.name });
+        callback({ text: payload.text, name: payload.name, sourceId: payload.sourceId,
+          kind: payload.kind, partial: payload.partial === true, background: payload.background === true });
       }
     };
     ipcRenderer.on('pocket:deliver-import', listener);

@@ -46,3 +46,15 @@ test('only the supplied selection is sent to a fixed provider; key is not embedd
 test('exact tool name gives a draft offline',async () => {
   assert.deepEqual(await planRequest({text:'get_time',tools:[{name:'get_time'}]}),{kind:'mcp',name:'get_time',args:{}});
 });
+
+test('Mac CSV preserves quoted multiline text, duplicate rows, seconds and room attribution', () => {
+  const lines = ['\ufeff"Date","User","Message"', '2026-12-05 21:30:04,"민,서","첫 줄, ""예""',
+    '둘째 줄"', '2026. 12. 6. 오전 1:00,봄,같은 말', '2026. 12. 6. 오전 1:00,봄,같은 말'];
+  const { messages } = parseChat(lines.join('\r\n'));
+  assert.equal(messages.length, 3);
+  assert.deepEqual(messages[0], {date:'2026-12-05', time:'21:30:04', speaker:'민,서', text:'첫 줄, "예"\r\n둘째 줄'});
+  assert.deepEqual(messages[1], {date:'2026-12-06', time:'01:00', speaker:'봄', text:'같은 말'});
+  assert.deepEqual(messages[2], messages[1]);
+  assert.throws(() => parseChat('Date,User,Message\n2026-12-05 01:00,봄,"partial'), /CSV/);
+  assert.match(makeChatPrompt({messages:[{room:'기획팀',...messages[0]}]}), /"room": "기획팀"/);
+});

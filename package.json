@@ -1,6 +1,6 @@
 {
   "name": "pocket-relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A local-first desktop workspace for the KakaoTalk conversations you choose to share with AI.",
   "author": "Pocket Relay contributors",
   "repository": {
@@ -17,9 +17,9 @@
     "dev": "vite --host 127.0.0.1 --base ./",
     "build": "vite build --base ./",
     "test": "node --test tests/*.test.js",
-    "desktop": "npm run build && electron .",
-    "dist:mac": "npm run build && electron-builder --mac zip --arm64 --publish never",
-    "dist:win": "npm run build && electron-builder --win zip --x64 --publish never"
+    "desktop": "npm run build && node desktop/build-mac-capture.cjs && node scripts/build-windows-helper.cjs && electron .",
+    "dist:mac": "npm run build && node desktop/build-mac-capture.cjs && electron-builder --mac zip --arm64 --publish never",
+    "dist:win": "node scripts/build-windows-helper.cjs && npm run build && electron-builder --win zip --x64 --publish never"
   },
   "dependencies": {
     "@cfworker/json-schema": "4.1.8",
@@ -38,7 +38,9 @@
     },
     "files": [
       "dist/**",
-      "desktop/**",
+      "desktop/*.cjs",
+      "desktop/*Template*.png",
+      "!desktop/build-*.cjs",
       "package.json",
       "!**/node_modules/**"
     ],
@@ -49,19 +51,34 @@
       ],
       "icon": "desktop/icon.icns",
       "identity": "-",
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "extraResources": [
+        {
+          "from": "desktop/native/relay-kakao-mac",
+          "to": "relay-kakao-mac"
+        }
+      ]
     },
     "artifactName": "Pocket-Relay-${version}-${arch}.${ext}",
     "fileAssociations": [
       {
-        "ext": "txt",
+        "ext": [
+          "txt",
+          "csv"
+        ],
         "name": "Chat export",
         "role": "Viewer",
         "rank": "Alternate"
       }
     ],
     "win": {
-      "artifactName": "Pocket-Relay-${version}-Windows-${arch}.${ext}"
+      "artifactName": "Pocket-Relay-${version}-Windows-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": ".native-win/PocketRelay.KakaoCapture.exe",
+          "to": "PocketRelay.KakaoCapture.exe"
+        }
+      ]
     }
   }
 }

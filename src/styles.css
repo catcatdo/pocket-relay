@@ -108,3 +108,11 @@ dialog button:disabled{opacity:.55}noscript p{padding:12px}
 
 .shortcut-hint{margin-top:11px;padding-top:11px;border-top:1px solid var(--border);font-size:.8rem;color:var(--muted);word-break:keep-all}
 .sub-link,.feature small{word-break:keep-all}
+
+.capture-panel{display:flex;gap:12px;align-items:center;padding:14px 18px;margin-bottom:15px}
+.capture-panel>div{min-width:0;flex:1}.capture-panel h2{font-size:1rem}.capture-panel p{font-size:.85rem;line-height:1.55}
+.capture-panel .secondary{flex-shrink:0;text-decoration:none}
+.room-picker{display:flex;align-items:center;gap:10px;margin:10px 0 16px;color:var(--muted);font-size:.85rem}
+.room-picker>span{white-space:nowrap}.room-picker select{min-width:0;flex:1}
+.message-room{display:block;color:#3d684b;font-size:.75rem;font-weight:650;overflow-wrap:anywhere}
+@media(max-width:680px){.capture-panel{flex-wrap:wrap;padding:12px}.capture-panel>.icon-square{display:none}.capture-panel>div{flex-basis:180px}.capture-panel .secondary{min-height:36px;font-size:.8rem}}

@@ -26,6 +26,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: node scripts/build-windows-helper.cjs
       - run: npm run build
       - name: Package Windows x64
         run: npx --no-install electron-builder --win zip --x64 --publish never
@@ -39,6 +40,10 @@ jobs:
           $executables = @(Get-ChildItem -Path $extracted -Recurse -File -Filter 'Pocket Relay.exe')
           if ($executables.Count -ne 1) { throw 'The ZIP must contain Pocket Relay.exe.' }
           $binaryPath = $executables[0].FullName
+          $capture = Join-Path (Split-Path $binaryPath) 'resources/PocketRelay.KakaoCapture.exe'
+          if (-not (Test-Path -LiteralPath $capture -PathType Leaf)) { throw 'Missing foreground room helper.' }
+          node scripts/windows-capture-smoke.cjs "$capture"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/windows-smoke.cjs "$binaryPath"
           exit $LASTEXITCODE
       - name: Upload the smoke-tested ZIP
