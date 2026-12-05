@@ -9,7 +9,7 @@
 1. 웹 작업실에서 **예시 대화**를 열어 봅니다. 실제 대화는 카카오톡에서 필요한 메시지를 복사해 붙여넣거나, 채팅방 메뉴에서 대화를 텍스트로 저장해 TXT 파일을 끌어놓습니다. 메뉴 이름은 카카오톡 버전에 따라 다릅니다.
 2. 참여자·기간·검색어로 범위를 좁히고 함께 보낼 메시지를 고릅니다. 체크한 메시지가 없으면 화면에 표시된 필터 결과를 사용합니다.
 3. 질문을 적고 **AI에 붙여넣을 대화 복사**를 선택합니다. 미리보기를 확인하고 복사한 뒤 평소 사용하는 AI에 붙여넣습니다. 이 경로에는 개발자 계정이나 API 키가 필요 없습니다.
-4. 앱 안에서 직접 답변을 받으려면 AI 설정에 개인 Gemini API 키를 입력하고, 보낼 질문과 대화를 확인한 다음 전송합니다. 키는 현재 창 메모리에만 두고 Google로 직접 요청합니다. 개인 키에 연결된 요금 및 공급자 데이터 처리 조건이 적용됩니다.
+4. 앱 안에서 직접 답변을 받으려면 AI 설정에 개인 Gemini API 키를 입력하고, 보낼 질문과 대화를 확인한 다음 전송합니다. 키는 현재 창 메모리에만 두고 Google로 직접 요청합니다. 개인 키에 연결된 요금 및 공급자 데이터 처리 조건이 적용됩니다. [Google AI Studio API 키 관리](https://aistudio.google.com/apikey)
 
 ### 데스크톱
 
@@ -60,3 +60,12 @@ npm run dev
 ~~~
 
 `npm run desktop` launches Electron. `npm run build` produces a portable static bundle in `dist/`. `npm run dist:mac` packages an Apple Silicon ZIP; the Windows workflow builds and smoke-tests a Windows x64 ZIP. The web version is hosted at `/pocket/` on lilhwang.com. Browser and desktop use the same UI and parser. Test fixtures contain invented conversations. License: MIT.
+
+For a macOS checkout under iCloud Drive, keep the native build output off the synchronized volume. Finder metadata added by a file provider can invalidate signing. Build the verified ZIP in a temporary folder:
+
+~~~sh
+npm run build
+output_dir="$(mktemp -d)"
+npx --no-install electron-builder --mac zip --arm64 --publish never --config.directories.output="$output_dir"
+open "$output_dir"
+~~~
