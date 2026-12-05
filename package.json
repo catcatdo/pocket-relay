@@ -1,0 +1,67 @@
+{
+  "name": "pocket-relay",
+  "version": "0.1.0",
+  "description": "A local-first desktop workspace for the KakaoTalk conversations you choose to share with AI.",
+  "author": "Pocket Relay contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/catcatdo/pocket-relay.git"
+  },
+  "license": "MIT",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "bin": {
+    "pocket-relay-chat": "bin/chat-mcp.mjs"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --base ./",
+    "build": "vite build --base ./",
+    "test": "node --test tests/*.test.js",
+    "desktop": "npm run build && electron .",
+    "dist:mac": "npm run build && electron-builder --mac zip --arm64 --publish never",
+    "dist:win": "npm run build && electron-builder --win zip --x64 --publish never"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "4.1.8",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "vite": "8.4.1"
+  },
+  "build": {
+    "appId": "com.lilhwang.pocketrelay",
+    "productName": "Pocket Relay",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "desktop/**",
+      "package.json",
+      "!**/node_modules/**"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "zip"
+      ],
+      "icon": "desktop/icon.icns",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "artifactName": "Pocket-Relay-${version}-${arch}.${ext}",
+    "fileAssociations": [
+      {
+        "ext": "txt",
+        "name": "Chat export",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ],
+    "win": {
+      "artifactName": "Pocket-Relay-${version}-Windows-${arch}.${ext}"
+    }
+  }
+}
