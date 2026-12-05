@@ -58,11 +58,15 @@ internal sealed class CaptureFixture : Form {
             await Task.Delay(200);
             if (GetForegroundWindow() != Handle) throw new Exception("Runner could not give the mock chat focus.");
             string args = "\"" + client + "\" \"" + helper + "\" " + mode;
-            var info = new ProcessStartInfo(node, args) { UseShellExecute = false, CreateNoWindow = true };
+            var info = new ProcessStartInfo(node, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true };
             using (var process = Process.Start(info)) {
+                var stderr = process.StandardError.ReadToEndAsync();
+                var stdout = process.StandardOutput.ReadToEndAsync();
                 await Task.Run(delegate { process.WaitForExit(); });
+                Console.Error.Write(await stderr);
+                Console.Write(await stdout);
                 if (process.ExitCode != 0 || saves != (mode == "room" ? 1 : 0)) {
-                    throw new Exception("Client or synthetic dialog assertion failed.");
+                    throw new Exception("Client exit " + process.ExitCode + ", synthetic save dialog activations " + saves);
                 }
             }
             ResultCode = 0;

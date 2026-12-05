@@ -168,12 +168,20 @@ internal static class KakaoCapture {
         }
         throw new CaptureError(5);
     }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    static extern uint GetLongPathName(string shortPath, StringBuilder longPath, int capacity);
+    static string DirectoryPath(string path) {
+        var output = new StringBuilder(32768);
+        uint length = GetLongPathName(Path.GetFullPath(path).TrimEnd('\\'), output, output.Capacity);
+        if (length == 0 || length >= output.Capacity) throw new CaptureError(7);
+        return output.ToString().TrimEnd('\\');
+    }
     static void PrepareTarget(string supplied) {
         var full = Path.GetFullPath(supplied);
         var dir = new DirectoryInfo(Path.GetDirectoryName(full));
-        if (full != supplied || Path.GetFileName(full) != "conversation.txt" ||
+        if (!Path.IsPathRooted(supplied) || Path.GetFileName(full) != "conversation.txt" ||
                 !dir.Name.StartsWith("pocket-relay-room-", StringComparison.Ordinal) ||
-                !String.Equals(Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\'), dir.Parent.FullName.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(DirectoryPath(Path.GetTempPath()), DirectoryPath(dir.Parent.FullName), StringComparison.OrdinalIgnoreCase) ||
                 !dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0 || dir.GetFileSystemInfos().Length != 0)
             throw new CaptureError(7);
         var security = new DirectorySecurity();
@@ -187,11 +195,11 @@ internal static class KakaoCapture {
         try {
             if (args.Length != 1) return 7;
             var room = GetForegroundWindow();
-            if (room == IntPtr.Zero) return 2;
+            if (room == IntPtr.Zero) return 20;
             var pid = ProcessId(room);
             using (var process = Process.GetProcessById(pid)) {
-                if (!process.ProcessName.Equals("KakaoTalk", StringComparison.OrdinalIgnoreCase) || !IsChatWindow(room))
-                    return 2;
+                if (!process.ProcessName.Equals("KakaoTalk", StringComparison.OrdinalIgnoreCase)) return 21;
+                if (!IsChatWindow(room)) return 22;
                 var title = Title(room);
                 if (title.Length == 0 || title.Length > 511 || Regex.IsMatch(title, @"[\x00-\x1F\x7F]")) return 2;
                 string identity = pid + ":" + process.StartTime.ToUniversalTime().Ticks + ":" + room.ToInt64();

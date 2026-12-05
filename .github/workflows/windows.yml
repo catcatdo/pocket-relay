@@ -27,6 +27,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: node scripts/build-windows-helper.cjs
+      - name: Exercise the Windows foreground capture helper
+        run: node scripts/windows-capture-smoke.cjs "${{ github.workspace }}/.native-win/PocketRelay.KakaoCapture.exe"
       - run: npm run build
       - name: Package Windows x64
         run: npx --no-install electron-builder --win zip --x64 --publish never

@@ -22,4 +22,4 @@ async function main() {
     assert.equal(exported, undefined);
   }
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+main().catch(error => { console.error(error.stack, 'Helper stage', error.cause); process.exitCode = 1; });

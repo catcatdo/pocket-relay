@@ -1,7 +1,6 @@
 // The shortcut and status item share a single, foreground-only capture operation.
 const { createHmac, randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
-const path = require('node:path');
 
 const sessionKey = randomBytes(32);
 function sourceId(kind, identity) {

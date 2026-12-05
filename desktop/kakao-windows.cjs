@@ -7,8 +7,9 @@ const { promisify } = require('node:util');
 
 const run = promisify(execFile);
 const executable = 'PocketRelay.KakaoCapture.exe';
+const wrongWindow = '카카오톡에서 가져올 채팅방 창을 맨 앞에 열어 주세요.';
 const messages = {
-  2: '카카오톡에서 가져올 채팅방 창을 맨 앞에 열어 주세요.',
+  2: wrongWindow, 20: wrongWindow, 21: wrongWindow, 22: wrongWindow,
   3: '가져오는 중에 활성 창이 바뀌었습니다. 같은 채팅방에서 다시 눌러 주세요.',
   4: '카카오톡의 대화 저장 창을 확인하지 못했습니다. 이 버전에서는 파일 가져오기를 이용해 주세요.',
   5: '카카오톡이 대화 파일을 저장하지 못했습니다. 파일 가져오기로 다시 시도해 주세요.',
@@ -40,7 +41,10 @@ async function captureWindowsRoom({loadConversation, helperPath} = {}) {
     return {...room, text};
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('열린 방 가져오기 도우미를 찾지 못했습니다. 최신 Windows 배포판을 설치해 주세요.');
-    if (error.code || error.killed) throw new Error(messages[error.code] || '카카오톡 가져오기를 완료하지 못했습니다. 채팅방과 저장 창을 확인해 주세요.');
+    if (error.code || error.killed) {
+      throw new Error(messages[error.code] || '카카오톡 가져오기를 완료하지 못했습니다. 채팅방과 저장 창을 확인해 주세요.',
+        {cause: typeof error.code === 'number' ? error.code : 'helper'});
+    }
     throw error;
   } finally {
     await fs.rm(directory, {recursive: true, force: true, maxRetries: 6, retryDelay: 250});
