@@ -24,6 +24,13 @@ const hints = {
   destination: '임시 저장 위치를 확인하지 못했습니다. 열린 저장 창을 닫고 다시 시도해 주세요.'
 };
 
+const stageNames = {
+  roomMenu: '채팅 메뉴', openSettings: '채팅방 설정', manageTab: '대화 내용 관리',
+  exportButton: '텍스트 파일로 저장', savePanel: '저장 창 열기', panelFocus: '저장 창 포커스',
+  folderField: '폴더로 이동', folderCompletion: '폴더 경로 확인',
+  returnToPanel: '저장 창으로 복귀', saveFile: '파일 저장'
+};
+
 function decode(bytes) {
   let encoding = 'utf-8';
   if (bytes[0] === 255 && bytes[1] === 254) encoding = 'utf-16le';
@@ -84,7 +91,11 @@ async function captureFrontRoom() {
     } catch {
       throw new Error('Mac 채팅방 가져오기 도구를 시작하지 못했습니다. 최신 데스크톱 앱을 확인해 주세요.');
     }
-    if (!reply.ok) throw new Error(hints[reply.reason] || hints.controls);
+    if (!reply.ok) {
+      const hint = hints[reply.reason] || hints.controls;
+      const stage = stageNames[reply.stage];
+      throw new Error(stage ? `[${stage}] ${hint}` : hint);
+    }
     return { name: reply.name || '카카오톡 채팅방', text: await readExport(dir),
       ...(reply.identity ? { identity: reply.identity } : {}), partial: false };
   } finally {

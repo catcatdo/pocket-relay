@@ -32,7 +32,7 @@ async function smoke() {
       <key>CFBundleName</key><string>Chat Fixture</string></dict></plist>`);
     await compile([path.join(repo, 'tests/fixtures/kakao-room.swift'), '-o', binary]);
     await compile(['-D', 'CAPTURE_FIXTURE', path.join(repo, 'desktop/native/capture.swift'), '-o', helper]);
-    for (const args of [[], ['--split-caption']]) {
+    for (const args of [[], ['--split-caption'], ['--switch-room']]) {
       await testLayout({args, bundle, binary, helper, dir});
     }
   } finally {
@@ -41,10 +41,13 @@ async function smoke() {
 }
 
 async function testLayout({args, bundle, binary, helper, dir}) {
-  const layout = args.length ? 'custom caption' : 'standard button';
+  const switchRoom = args.includes('--switch-room');
+  const layout = args.includes('--split-caption') ? 'custom caption' : 'standard button';
   const destination = await fs.mkdtemp(path.join(dir, 'pocket-relay-chat-'));
   // Launch and terminate only our own child, even when another copy exists.
-  const fixture = spawn(binary, args, { stdio: 'ignore' });
+  const fixture = spawn(binary, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+  let fixtureEvents = '';
+  fixture.stdout.setEncoding('utf8').on('data', data => { fixtureEvents += data; });
   try {
     await once(fixture, 'spawn');
     const check = `ObjC.import('AppKit');
@@ -65,7 +68,16 @@ async function testLayout({args, bundle, binary, helper, dir}) {
     assert.equal(front.stdout.trim(), String(fixture.pid), 'Bring the synthetic test room to the front.');
     const { stdout } = await run(helper, [destination], { timeout: 45000 });
     const receipt = JSON.parse(stdout);
-    assert.equal(receipt.ok, true, 'Native capture (' + layout + ') stopped at ' + receipt.reason +
+    if (switchRoom) {
+      assert.equal(fixtureEvents.trim(), 'switched-room', 'The decoy room must take focus without receiving input');
+      assert.equal(receipt.ok, false);
+      assert.ok(['changed', 'panel'].includes(receipt.reason), 'Unexpected abort: ' + receipt.reason);
+      assert.equal(receipt.stage, 'savePanel');
+      assert.deepEqual(await fs.readdir(destination), [], 'Nothing should be exported from either room');
+      console.log('Passed: another same-title room took focus before save and received no input.');
+      return;
+    }
+    assert.equal(receipt.ok, true, 'Native capture (' + layout + ') stopped at ' + receipt.stage + ' (' + receipt.reason + ')' +
       '. Ensure the terminal has Accessibility permission and leave the fixture in front.');
     assert.equal(receipt.name, 'Synthetic Room');
     assert.equal(await readExport(destination), expected);

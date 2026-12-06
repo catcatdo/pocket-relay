@@ -8,6 +8,11 @@ enum Stop: String, Error {
     case notFront, permission, notRoom, changed, controls, panel, destination
     case settingsOpen, settingsSurface, manageControl, exportControl, exportAction
 }
+// Receipts identify a step without disclosing titles, filenames or text.
+enum Stage: String {
+    case start, roomMenu, openSettings, manageTab, exportButton
+    case savePanel, panelFocus, folderField, folderCompletion, returnToPanel, saveFile
+}
 
 typealias Element = AXUIElement
 let kakaoID = "com.kakao.KakaoTalkMac"
@@ -147,7 +152,7 @@ func navigationKey(_ code: CGKeyCode, flags: CGEventFlags = [], checkFocus: () t
     up.post(tap: .cghidEventTap)
 }
 
-func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
+func capture(_ folder: URL, bundle: String = kakaoID, stage: inout Stage) throws -> [String: Any] {
     guard let running = NSWorkspace.shared.frontmostApplication, running.bundleIdentifier == bundle else { throw Stop.notFront }
     guard AXIsProcessTrusted() else { throw Stop.permission }
     let pid = running.processIdentifier
@@ -156,9 +161,12 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     func front() throws {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw Stop.changed }
     }
-    func focused() throws -> Element {
+    func focusedIfAvailable() throws -> Element? {
         try front()
-        guard let window = element(app, kAXFocusedWindowAttribute) else { throw Stop.changed }
+        return element(app, kAXFocusedWindowAttribute)
+    }
+    func focused() throws -> Element {
+        guard let window = try focusedIfAvailable() else { throw Stop.changed }
         return window
     }
     let original = try focused()
@@ -168,6 +176,7 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     func originalFocused() throws {
         guard CFEqual(try focused(), original) else { throw Stop.changed }
     }
+    stage = .roomMenu
     try originalFocused()
     try press(menu)
     let roomItem: Element
@@ -186,10 +195,11 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     let name = text(original, kAXTitleAttribute)
     guard !name.isEmpty else { throw Stop.notRoom }
     let identity = sameWindowID(pid: pid, window: original, title: name)
+    stage = .openSettings
     do { try press(roomItem) } catch { throw Stop.settingsOpen }
 
     let settingsWindow: Element = try wait(.settingsSurface, 5) {
-        let w = try focused()
+        guard let w = try focusedIfAvailable() else { return nil }
         guard !CFEqual(w, original) else { return nil }
         let nodes = controls(w)
         guard manageCaption(nodes) != nil ||
@@ -200,6 +210,7 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     func settingsFocused() throws {
         guard CFEqual(try focused(), settingsWindow) else { throw Stop.changed }
     }
+    stage = .manageTab
     let settingNodes = controls(settingsWindow)
     if namedControl(settingNodes, ["AXButton"], exportText) == nil {
         try settingsFocused()
@@ -209,71 +220,106 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
             try clickManageCaption(caption, on: settingsWindow, app: app, checkFocus: settingsFocused)
         } else { throw Stop.manageControl }
     }
+    stage = .exportButton
     let toDisk: Element = try wait(.exportControl, 5) {
         try settingsFocused()
         return namedControl(controls(settingsWindow), ["AXButton"], exportText)
     }
+    let previousWindows = value(app, kAXWindowsAttribute) as? [Element] ?? []
+    func dialog(_ item: Element) -> Bool {
+        role(item) == "AXSheet" || ["AXDialog", "AXSystemDialog"].contains(text(item, kAXSubroleAttribute))
+    }
+    func attachedSheets(_ item: Element) -> [Element] {
+        children(item).filter { role($0) == "AXSheet" }
+    }
+    let previousSheets = attachedSheets(settingsWindow)
     try settingsFocused()
     do { try press(toDisk) } catch { throw Stop.exportAction }
 
     // AppKit presents NSSavePanel either as a sheet or a separate dialog. Only
     // trust a new surface with a named Save button and editable filename field.
-    func surfaces() throws -> [Element] {
-        let w = try focused()
-        if !CFEqual(w, settingsWindow) && !CFEqual(w, original) { return [w] + children(w).filter { role($0) == "AXSheet" } }
-        return children(w).filter { role($0) == "AXSheet" }
-    }
+    stage = .savePanel
     let panel: Element = try wait(.panel, 5) {
-        for s in try surfaces() {
+        guard let w = try focusedIfAvailable() else { return nil }
+        let candidates: [Element]
+        if CFEqual(w, settingsWindow) {
+            candidates = attachedSheets(w).filter { sheet in !previousSheets.contains { CFEqual($0, sheet) } }
+        } else {
+            guard !CFEqual(w, original), !previousWindows.contains(where: { CFEqual($0, w) }),
+                  !previousSheets.contains(where: { CFEqual($0, w) }), dialog(w) else { throw Stop.changed }
+            candidates = [w]
+        }
+        for s in candidates {
             let nodes = controls(s)
             if namedControl(nodes, ["AXButton"], saveNames) != nil &&
                 nodes.contains(where: { role($0) == "AXTextField" && enabled($0) }) { return s }
         }
         return nil
     }
-    func panelPresent() throws {
-        guard try surfaces().contains(where: { CFEqual($0, panel) || descendants($0, of: panel) }) else { throw Stop.changed }
-    }
-    // A sheet can expose its controls before AppKit transfers keyboard focus.
-    // Check the identified panel on every poll and recheck before posting keys.
-    _ = try wait(.panel) { () -> Bool? in
-        try panelPresent()
-        guard let current = element(app, kAXFocusedUIElementAttribute), descendants(current, of: panel) else { return nil }
+    // AXFocusedWindow and AXFocusedUIElement do not change atomically as a
+    // hosted sheet becomes key. Wait for both; never send input during that gap.
+    func panelHasFocus(after folderSheet: Element? = nil) throws -> Bool {
+        guard let w = try focusedIfAvailable() else { return false }
+        if let folderSheet, CFEqual(w, folderSheet) { return false }
+        if !CFEqual(w, panel) {
+            guard CFEqual(w, settingsWindow) else { throw Stop.changed }
+            guard attachedSheets(w).contains(where: { CFEqual($0, panel) }) else { return false }
+        }
+        guard let current = element(app, kAXFocusedUIElementAttribute), descendants(current, of: panel) else { return false }
+        if let folderSheet, descendants(current, of: folderSheet) { return false }
         return true
     }
-    // Standard macOS Go to Folder command, on the identified NSSavePanel.
-    try navigationKey(5, flags: [.maskCommand, .maskShift]) {
-        try panelPresent()
-        guard let current = element(app, kAXFocusedUIElementAttribute),
-              descendants(current, of: panel) else { throw Stop.changed }
-        try front()
+    stage = .panelFocus
+    _ = try wait(.panel) { () -> Bool? in
+        try panelHasFocus() ? true : nil
     }
-    let field: Element = try wait(.destination) {
-        try front()
+    // Standard macOS Go to Folder command, on the identified NSSavePanel.
+    let previousOverlays = attachedSheets(panel)
+    try navigationKey(5, flags: [.maskCommand, .maskShift]) {
+        guard try panelHasFocus() else { throw Stop.changed }
+    }
+    stage = .folderField
+    let (folderSheet, field): (Element, Element) = try wait(.destination) {
+        guard let w = try focusedIfAvailable() else { return nil }
+        if !CFEqual(w, settingsWindow) && !CFEqual(w, panel) {
+            guard dialog(w), !previousWindows.contains(where: { CFEqual($0, w) }) else { throw Stop.changed }
+        }
         guard let field = element(app, kAXFocusedUIElementAttribute),
               ["AXTextField", "AXComboBox"].contains(role(field)) else { return nil }
-        let w = try focused()
-        let overlays = children(panel).filter { role($0) == "AXSheet" }
-        let newOverlay = overlays.contains(where: { descendants(field, of: $0) })
-        let knownDialog = !CFEqual(w, panel) && !CFEqual(w, settingsWindow) && !CFEqual(w, original) &&
-            (folderTitles.contains(text(w, kAXTitleAttribute)) ||
-             controls(w).contains(where: { role($0) == "AXStaticText" && folderTitles.contains(text($0, kAXValueAttribute)) }))
-        return newOverlay || knownDialog ? field : nil
+        let attached = attachedSheets(panel).filter { sheet in !previousOverlays.contains { CFEqual($0, sheet) } }
+        let candidates = CFEqual(w, panel) || CFEqual(w, settingsWindow) ? attached : [w]
+        for sheet in candidates where descendants(field, of: sheet) {
+            let named = folderTitles.contains(text(sheet, kAXTitleAttribute)) ||
+                controls(sheet).contains { role($0) == "AXStaticText" && folderTitles.contains(text($0, kAXValueAttribute)) }
+            // An attached Go to Folder sheet can expose no AX title. Its new
+            // parent/child link to this panel proves where the field belongs.
+            if attached.contains(where: { CFEqual($0, sheet) }) || named { return (sheet, field) }
+        }
+        return nil
     }
+    func folderHasFocus() throws -> Bool {
+        guard let w = try focusedIfAvailable() else { return false }
+        if !CFEqual(w, folderSheet) {
+            guard CFEqual(w, panel) || CFEqual(w, settingsWindow) else { throw Stop.changed }
+            guard attachedSheets(panel).contains(where: { CFEqual($0, folderSheet) }) else { return false }
+        }
+        guard let current = element(app, kAXFocusedUIElementAttribute) else { return false }
+        return CFEqual(current, field) && descendants(current, of: folderSheet)
+    }
+    guard try folderHasFocus() else { throw Stop.changed }
     guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, folder.path as CFString) == .success,
           text(field, kAXValueAttribute) == folder.path else { throw Stop.destination }
     // Wait until the system's folder-completion list actually offers the exact
     // path. Confirming early can leave the user in the previous directory.
-    let folderSheet: Element = try wait(.destination) {
-        let w = try focused()
-        guard role(w) == "AXSheet" || text(w, kAXSubroleAttribute) == "AXSystemDialog",
-              descendants(field, of: w), !CFEqual(w, panel) else { return nil }
-        let tables = controls(w).filter { role($0) == "AXTable" }
+    stage = .folderCompletion
+    _ = try wait(.destination) { () -> Bool? in
+        guard try folderHasFocus() else { return nil }
+        let tables = controls(folderSheet).filter { role($0) == "AXTable" }
         for table in tables {
             for row in children(table).prefix(12) where role(row) == "AXRow" {
                 for cell in children(row) {
                     if children(cell).contains(where: { role($0) == "AXList" && text($0, kAXIdentifierAttribute) == folder.path }) {
-                        return w
+                        return true
                     }
                 }
             }
@@ -281,12 +327,11 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
         return nil
     }
     try navigationKey(36) {
-        guard CFEqual(try focused(), folderSheet), let focusedField = element(app, kAXFocusedUIElementAttribute),
-              CFEqual(focusedField, field), text(field, kAXValueAttribute) == folder.path else { throw Stop.changed }
-        try front()
+        guard try folderHasFocus(), text(field, kAXValueAttribute) == folder.path else { throw Stop.changed }
     }
+    stage = .returnToPanel
     let save: Element = try wait(.destination) {
-        try panelPresent()
+        guard try panelHasFocus(after: folderSheet) else { return nil }
         let nodes = controls(panel)
         let inFolder = nodes.contains { node in
             if ["AXPopUpButton", "AXMenuButton", "AXButton"].contains(role(node)) {
@@ -298,8 +343,8 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
         guard inFolder || url?.standardizedFileURL == folder.standardizedFileURL else { return nil }
         return namedControl(nodes, ["AXButton"], saveNames)
     }
-    try panelPresent()
-    guard let current = element(app, kAXFocusedUIElementAttribute), descendants(current, of: panel) else { throw Stop.changed }
+    stage = .saveFile
+    guard try panelHasFocus(after: folderSheet) else { throw Stop.changed }
     try press(save)
     // Restore only the settings window this capture opened. A user changing
     // focus, a pending sheet, or a slow export leaves it alone.
@@ -322,6 +367,7 @@ let targetBundle = "com.lilhwang.relay-capture-fixture"
 let targetBundle = kakaoID
 #endif
 let result: [String: Any]
+var stage = Stage.start
 do {
     guard CommandLine.arguments.count == 2 else { throw Stop.destination }
     let folder = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -331,8 +377,8 @@ do {
           (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
           (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700,
           try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty else { throw Stop.destination }
-    result = try capture(folder, bundle: targetBundle)
+    result = try capture(folder, bundle: targetBundle, stage: &stage)
 } catch {
-    result = ["ok": false, "reason": (error as? Stop)?.rawValue ?? Stop.controls.rawValue]
+    result = ["ok": false, "reason": (error as? Stop)?.rawValue ?? Stop.controls.rawValue, "stage": stage.rawValue]
 }
 FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result))

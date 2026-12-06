@@ -33,9 +33,27 @@ final class CaptionTarget: NSView {
 final class ChatFixture: NSObject, NSApplicationDelegate {
     var room: NSWindow!
     var settings: NSWindow!
+    var otherRoom: NSWindow?
     let splitCaption = CommandLine.arguments.contains("--split-caption")
+    let switchRoom = CommandLine.arguments.contains("--switch-room")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if switchRoom {
+            let other = NSWindow(contentRect: NSRect(x: 220, y: 160, width: 440, height: 280),
+                                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            other.title = "Synthetic Room"
+            other.isReleasedWhenClosed = false
+            let field = NSTextField(frame: NSRect(x: 20, y: 160, width: 200, height: 25))
+            other.contentView!.addSubview(field)
+            other.contentView!.addSubview(button("Save", action: #selector(otherSave), y: 100))
+            other.initialFirstResponder = field
+            other.makeKeyAndOrderFront(nil)
+            otherRoom = other
+            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if other.isKeyWindow { self.report("unexpected-key") }
+                return event
+            }
+        }
         room = NSWindow(contentRect: NSRect(x: 300, y: 200, width: 470, height: 320),
                         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         room.title = "Synthetic Room"
@@ -82,7 +100,18 @@ final class ChatFixture: NSObject, NSApplicationDelegate {
         }
     }
     @objc func unrelatedAction() { NSApp.terminate(nil) }
+    func report(_ event: String) {
+        FileHandle.standardOutput.write(Data((event + "\n").utf8))
+    }
+    @objc func otherSave() { report("unexpected-save") }
     @objc func save() {
+        if let other = otherRoom {
+            // Switch in the gap between requesting export and receiving its
+            // sheet. This room has the same title, a text field and a Save button.
+            other.makeKeyAndOrderFront(nil)
+            report(other.isKeyWindow ? "switched-room" : "focus-switch-failed")
+            return
+        }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "KakaoTalk.csv"
         panel.beginSheetModal(for: settings) { response in
