@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { createRoomCapture, sourceId } = require('./room-capture.cjs');
+const { createHermesShare } = require('./hermes-share.cjs');
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const START_URL = 'pocket://app/';
@@ -31,6 +32,7 @@ let win;
 let rendererReady = false;
 const pendingImports = [];
 let roomCapture;
+let hermesShare;
 let watchedFile;
 let watcher;
 let watchTimer;
@@ -321,6 +323,21 @@ function trustedPage(event) {
   return win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame &&
     isLocalPage(event.senderFrame.url);
 }
+function shareHandler(action, modifying = false) {
+  return (event, messages) => {
+    if (!hermesShare || !trustedPage(event) || (modifying && !win.isFocused())) {
+      return {error: 'Pocket Relay 창에서 다시 시도해 주세요.'};
+    }
+    try {
+      return hermesShare[action](messages);
+    } catch (error) {
+      return {error: error.code ? '공유 파일에 접근할 수 없습니다. 폴더 권한과 저장 공간을 확인해 주세요.' : error.message};
+    }
+  };
+}
+ipcMain.handle('pocket:hermes-status', shareHandler('status'));
+ipcMain.handle('pocket:hermes-share', shareHandler('replace', true));
+ipcMain.handle('pocket:hermes-revoke', shareHandler('revoke', true));
 ipcMain.handle('pocket:capture-state', event => trustedPage(event) ? roomCapture.status() : null);
 ipcMain.handle('pocket:enable-capture', (event, value) => {
   if (!trustedPage(event) || !win.isFocused() || typeof value !== 'boolean') return null;
@@ -348,6 +365,7 @@ if (!app.requestSingleInstanceLock()) {
     else if (sessionRef) focusWorkspace();
   });
   app.whenReady().then(() => {
+    if (process.platform === 'darwin') hermesShare = createHermesShare(app.getPath('userData'));
     roomCapture = createRoomCapture({
       platform: process.platform, globalShortcut,
       preferencesPath: path.join(app.getPath('userData'), 'room-shortcut.json'),

@@ -231,6 +231,7 @@ function updateSelection() {
   $('selection-info').textContent = '결과 '+filtered.length.toLocaleString()+'개 · 선택 '+selected.size.toLocaleString()+'개';
   const box = $('select-all'); box.checked = Boolean(filtered.length && selected.size === filtered.length);
   box.indeterminate = selected.size > 0 && selected.size < filtered.length; box.disabled = filtered.length === 0;
+  $('hermes-share').disabled = filtered.length === 0 || (!selected.size && !$('room-filter').value);
 }
 function renderMessages() {
   const wrap = $('messages'), items = document.createDocumentFragment();
@@ -473,6 +474,34 @@ if(typeof desktop?.onImport==='function'){
 }
 
 const capturePlatform = desktop?.capturePlatform;
+if (capturePlatform === 'darwin' && typeof desktop?.getHermesShare === 'function') {
+  $('hermes-panel').hidden = false;
+  $('privacy-copy').textContent = '가져온 대화는 현재 창에서 처리합니다. Hermes에 공유하면 고른 메시지가 이 Mac에 저장됩니다. Hermes에 연결한 AI는 질문에 따라 이 내용을 받을 수 있습니다.';
+
+  function showShareState(state, message) {
+    if (typeof state?.shared !== 'boolean') throw new Error(state?.error || '공유 상태를 확인하지 못했습니다.');
+    $('hermes-revoke').disabled = !state.shared;
+    feedback('hermes-status', message || (state.shared ? 'Hermes가 이전에 공유한 메시지를 읽을 수 있습니다.' : '공유 중인 메시지가 없습니다.'));
+  }
+  desktop.getHermesShare().then(state => showShareState(state)).catch(error => feedback('hermes-status', error.message, true));
+
+  $('hermes-share').onclick = () => {
+    if (!selected.size && !$('room-filter').value) return;
+    const rows = scope();
+    if (!rows.length) return;
+    const roomCount = new Set(rows.map(row => row.room)).size;
+    const count = roomCount + '개 방의 메시지 ' + rows.length.toLocaleString() + '개';
+    const preview = rows.map(m => '[' + m.room + '] ' + [m.date, m.time, m.speaker].filter(Boolean).join(' ') + '\n' + m.text).join('\n\n');
+    review('Hermes에 공유할 대화', count + '를 이 Mac에 저장합니다. 다음에 공유하거나 해제할 때까지 Hermes에서 조회할 수 있습니다.', preview, '이 내용 공유', async () => {
+      showShareState(await desktop.shareWithHermes(rows), count + '를 공유했습니다.');
+    });
+  };
+  $('hermes-revoke').onclick = async () => {
+    try {
+      showShareState(await desktop.revokeHermesShare(), '공유 사본을 삭제했습니다. Hermes는 이 연결로 대화를 다시 조회할 수 없습니다.');
+    } catch (error) { feedback('hermes-status', error.message, true); }
+  };
+}
 if (capturePlatform === 'darwin' || capturePlatform === 'win32') {
   const toggle = $('capture-toggle');
   const isMac = capturePlatform === 'darwin';

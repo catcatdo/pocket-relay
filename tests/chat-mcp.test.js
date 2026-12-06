@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile, truncate } from 'node:fs/promises';
+import { chmod, link, mkdtemp, mkdir, rename, rm, symlink, writeFile, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,7 +79,7 @@ test('CLI fails without a selected regular text file of allowed size', async t =
   await truncate(largeFile, 10 * 1024 * 1024 + 1);
   const directory = join(dir, 'folder.txt');
   await mkdir(directory);
-  for (const args of [[], [join(dir, 'other.bin')], [largeFile], [directory]]) {
+  for (const args of [[], [join(dir, 'other.bin')], [largeFile], [directory], ['--shared-workspace'], ['--shared-workspace','relative'], ['--shared-workspace',dir,largeFile]]) {
     await assert.rejects(run(process.execPath, [command, ...args]), err => err.code === 1 && err.stdout === '' && err.stderr.length > 0);
   }
 });
@@ -95,4 +95,87 @@ test('multiple chosen rooms can be queried together or scoped by room ID, even w
   assert.deepEqual((await query('chat_overview')).rooms.map(r=>r.id), [1,2]);
   assert.equal((await query('search_messages', {query:'Plan'})).totalMatches, 2);
   assert.deepEqual((await query('read_messages', {roomId:2})).messages.map(m=>[m.roomId,m.room,m.text]), [[2,'chat.csv','Plan B']]);
+});
+
+const fixtureRow = (room, text) => ({room, date:'2026-12-06', time:'11:10', speaker:'가람', text});
+async function publishFixture(directory, rows) {
+  const temp = join(directory, 'next.json');
+  await writeFile(temp, JSON.stringify({version:1, messages:rows}), {mode:0o600, flag:'wx'});
+  await rename(temp, join(directory, 'shared.json'));
+}
+
+test('shared workspace reads new private selections per call and forgets revoked data', async t => {
+  const dir = await temporary(t);
+  const workspace = join(dir, 'hermes-share');
+  const client = await connect(t, '--shared-workspace', workspace);
+  const call = async (name, args={}) => {
+    const result = await client.callTool({name, arguments:args});
+    assert.ok(!result.isError);
+    return result.structuredContent;
+  };
+  assert.equal((await call('chat_overview')).messageCount, 0);
+  await mkdir(workspace, {mode:0o700});
+  await writeFile(join(workspace, 'other.txt'), 'Private sibling');
+  assert.deepEqual((await call('chat_overview')).rooms, []);
+  await publishFixture(workspace, [
+    fixtureRow('방 A','질문 alpha'), fixtureRow('방 B','질문 beta'), fixtureRow('방 A','질문 gamma'),
+  ]);
+  assert.deepEqual((await call('chat_overview')).rooms.map(x=>[x.id,x.name,x.messageCount]), [[1,'방 A',2],[2,'방 B',1]]);
+  assert.deepEqual((await call('read_messages')).messages.map(x=>x.roomId), [1,2,1]);
+  assert.deepEqual((await call('search_messages',{roomId:2,query:'질문'})).messages.map(x=>x.text), ['질문 beta']);
+  assert.equal((await call('search_messages',{query:'Private sibling'})).totalMatches, 0);
+  assert.equal((await client.callTool({name:'read_messages',arguments:{path:join(workspace, 'other.txt')}})).isError, true);
+  await publishFixture(workspace, [fixtureRow('방 B', '바뀐 내용')]);
+  assert.equal((await call('search_messages',{query:'alpha'})).totalMatches,0);
+  assert.deepEqual((await call('read_messages')).messages.map(x=>[x.room,x.text]), [['방 B','바뀐 내용']]);
+  await rm(join(workspace,'shared.json'));
+  assert.deepEqual((await call('read_messages')).messages,[]);
+  assert.equal((await call('chat_overview')).messageCount,0);
+});
+
+test('shared workspace rejects malformed or oversized data without exposing parser excerpts', async t => {
+  const dir = await temporary(t);
+  const file = join(dir,'shared.json');
+  const client = await connect(t,'--shared-workspace',dir);
+  for (const value of ['private text {', JSON.stringify({version:2,messages:[]}),
+    JSON.stringify({version:1,messages:[{room:' ', text:'private text'}]})]) {
+    await writeFile(file,value,{mode:0o600});
+    const reply = await client.callTool({name:'read_messages',arguments:{}});
+    assert.equal(reply.isError,true);
+    assert.ok(!JSON.stringify(reply).includes('private text'));
+    assert.ok(!JSON.stringify(reply).includes(dir));
+  }
+  await truncate(file,10*1024*1024+1);
+  assert.equal((await client.callTool({name:'read_messages',arguments:{}})).isError,true);
+});
+
+test('shared workspace refuses non-private files, directories and link aliases', {skip:process.platform === 'win32'}, async t => {
+  const dir = await temporary(t);
+  const workspace = join(dir,'hermes-share'), moved = join(dir,'other');
+  await mkdir(workspace, {mode:0o700});
+  await publishFixture(workspace, [fixtureRow('방','private sentinel')]);
+  const client = await connect(t, '--shared-workspace', workspace);
+  const file = join(workspace,'shared.json');
+  async function rejected() {
+    const reply = await client.callTool({name:'read_messages',arguments:{}});
+    assert.equal(reply.isError,true);
+    assert.ok(!JSON.stringify(reply).includes('private sentinel'));
+  }
+  await chmod(file,0o644);
+  await rejected();
+  await chmod(file,0o600);
+  await chmod(workspace,0o755);
+  await rejected();
+  await chmod(workspace,0o700);
+  await rename(file,join(dir,'secret'));
+  await symlink(join(dir,'secret'),file);
+  await rejected();
+  await rm(file);
+  await link(join(dir,'secret'),file);
+  await rejected();
+  await rm(file);
+  await rename(join(dir,'secret'),file);
+  await rename(workspace,moved);
+  await symlink(moved,workspace);
+  await rejected();
 });

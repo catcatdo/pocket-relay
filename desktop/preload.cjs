@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pocketRelay', {
   capturePlatform: process.platform,
+  getHermesShare: () => ipcRenderer.invoke('pocket:hermes-status'),
+  shareWithHermes: messages => ipcRenderer.invoke('pocket:hermes-share', messages),
+  revokeHermesShare: () => ipcRenderer.invoke('pocket:hermes-revoke'),
   getCaptureState: () => ipcRenderer.invoke('pocket:capture-state'),
   setCaptureEnabled: enabled => ipcRenderer.invoke('pocket:enable-capture', enabled === true),
   onImport(callback) {

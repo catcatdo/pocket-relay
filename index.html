@@ -66,7 +66,13 @@
                 <button class="feature" type="button" id="ask-ai"><span class="icon-square lilac" data-icon="spark"></span><span><strong>AI에게 물어보기</strong><small>고른 대화로 요약하거나 질문하기</small></span><span data-icon="chevron"></span></button>
                 <button class="feature" type="button" id="send-tools"><span class="icon-square amber" data-icon="plug"></span><span><strong>대화에 도구 사용</strong><small>연결한 MCP 도구에 내용 넣기</small></span><span data-icon="chevron"></span></button>
               </section>
-              <div class="privacy"><span data-icon="shield"></span><div><strong>이 기기에서 열어요</strong><p>대화는 이 탭의 메모리에 보관합니다. AI나 외부 도구로 보낼 내용은 실행 전에 확인합니다.</p></div></div>
+              <section id="hermes-panel" class="surface analysis" aria-labelledby="hermes-title" hidden>
+                <h2 id="hermes-title">Hermes에 대화 공유</h2>
+                <p class="field-help">방을 고르거나 메시지를 체크하세요. 새로 공유하면 이전 내용을 교체합니다. 앱을 닫아도 이 Mac에 사본이 남습니다.</p>
+                <div class="actions"><button id="hermes-share" class="secondary" type="button" disabled>공유 내용 확인</button><button id="hermes-revoke" class="text-button" type="button" disabled>공유 해제</button></div>
+                <p id="hermes-status" class="feedback" role="status"></p>
+              </section>
+              <div class="privacy"><span data-icon="shield"></span><div><strong>이 기기에서 열어요</strong><p id="privacy-copy">대화는 이 탭의 메모리에 보관합니다. AI나 외부 도구로 보낼 내용은 실행 전에 확인합니다.</p></div></div>
               <section class="surface output" id="chat-output" hidden><div class="section-head"><h2 tabindex="-1" id="output-title">결과</h2><button type="button" class="text-button" id="copy-output">복사</button></div><div id="output-content"></div><p class="feedback" id="copy-status" role="status"></p></section>
             </aside>
           </div>
