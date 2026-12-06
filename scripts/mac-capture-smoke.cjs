@@ -1,5 +1,6 @@
 // Run explicitly on an unlocked Mac. The terminal needs Accessibility permission.
-// Brings one synthetic chat window to the front and uses the real NSSavePanel.
+// Tests both an AppKit button and a custom mouse-operated caption control,
+// using only the synthetic app and the real NSSavePanel on this Mac.
 const assert = require('node:assert/strict');
 const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -18,13 +19,11 @@ const compile = args => run('/usr/bin/xcrun', ['swiftc', ...args], { timeout: 90
 async function smoke() {
   if (process.platform !== 'darwin') throw new Error('Run this test on macOS.');
   const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'relay-mac-smoke-'));
-  let fixture;
   try {
     const bundle = path.join(dir, 'Chat Fixture.app');
     const macos = path.join(bundle, 'Contents', 'MacOS');
     const binary = path.join(macos, 'ChatFixture');
     const helper = path.join(dir, 'fixture-capture');
-    const destination = await fs.mkdtemp(path.join(dir, 'pocket-relay-chat-'));
     await fs.mkdir(macos, { recursive: true });
     await fs.writeFile(path.join(bundle, 'Contents', 'Info.plist'), `<plist version="1.0"><dict>
       <key>CFBundleIdentifier</key><string>${id}</string>
@@ -33,9 +32,20 @@ async function smoke() {
       <key>CFBundleName</key><string>Chat Fixture</string></dict></plist>`);
     await compile([path.join(repo, 'tests/fixtures/kakao-room.swift'), '-o', binary]);
     await compile(['-D', 'CAPTURE_FIXTURE', path.join(repo, 'desktop/native/capture.swift'), '-o', helper]);
+    for (const args of [[], ['--split-caption']]) {
+      await testLayout({args, bundle, binary, helper, dir});
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
 
-    // Launch and terminate only our own child, even when another copy exists.
-    fixture = spawn(binary, [], { stdio: 'ignore' });
+async function testLayout({args, bundle, binary, helper, dir}) {
+  const layout = args.length ? 'custom caption' : 'standard button';
+  const destination = await fs.mkdtemp(path.join(dir, 'pocket-relay-chat-'));
+  // Launch and terminate only our own child, even when another copy exists.
+  const fixture = spawn(binary, args, { stdio: 'ignore' });
+  try {
     await once(fixture, 'spawn');
     const check = `ObjC.import('AppKit');
       const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${fixture.pid});
@@ -55,18 +65,17 @@ async function smoke() {
     assert.equal(front.stdout.trim(), String(fixture.pid), 'Bring the synthetic test room to the front.');
     const { stdout } = await run(helper, [destination], { timeout: 45000 });
     const receipt = JSON.parse(stdout);
-    assert.equal(receipt.ok, true, 'Native capture stopped at ' + receipt.reason +
+    assert.equal(receipt.ok, true, 'Native capture (' + layout + ') stopped at ' + receipt.reason +
       '. Ensure the terminal has Accessibility permission and leave the fixture in front.');
     assert.equal(receipt.name, 'Synthetic Room');
     assert.equal(await readExport(destination), expected);
-    console.log('Passed: synthetic chat settings, native save panel, temporary CSV, and decoded messages.');
+    console.log('Passed: ' + layout + ', native save panel, temporary CSV, and decoded messages.');
   } finally {
     if (fixture?.pid && fixture.exitCode === null && fixture.signalCode === null) {
       const exited = once(fixture, 'exit');
       fixture.kill();
       await Promise.race([exited, delay(1200)]);
     }
-    await fs.rm(dir, { recursive: true, force: true });
   }
 }
 smoke().catch(error => { console.error(error.message); process.exitCode = 1; });

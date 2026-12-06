@@ -6,6 +6,7 @@ import Foundation
 // Nothing in this helper reads message views, the clipboard, or KakaoTalk files.
 enum Stop: String, Error {
     case notFront, permission, notRoom, changed, controls, panel, destination
+    case settingsOpen, settingsSurface, manageControl, exportControl, exportAction
 }
 
 typealias Element = AXUIElement
@@ -81,6 +82,36 @@ func descendants(_ el: Element, of ancestor: Element) -> Bool {
 func press(_ el: Element) throws {
     guard enabled(el), AXUIElementPerformAction(el, kAXPressAction as CFString) == .success else { throw Stop.controls }
 }
+func manageCaption(_ nodes: [Element]) -> Element? {
+    unique(nodes.filter { node in
+        let kind = role(node)
+        guard kind == "AXStaticText" || (kind == "AXTextField" && !enabled(node)) else { return false }
+        return manage.contains(text(node, kAXValueAttribute)) || !labels(node).isDisjoint(with: manage)
+    })
+}
+
+// KakaoTalk for Mac also draws its sidebar tab as a custom NSView with a
+// static-text child. Only click the named caption after checking the live hit
+// target. Never substitute the nearest button, a cached coordinate or a window title.
+func clickManageCaption(_ caption: Element, on surface: Element, app: Element, checkFocus: () throws -> Void) throws {
+    try checkFocus()
+    guard descendants(caption, of: surface), let frame = rect(caption), !frame.isEmpty,
+          let bounds = rect(surface) else { throw Stop.manageControl }
+    let point = CGPoint(x: frame.midX, y: frame.midY)
+    guard bounds.contains(point) else { throw Stop.manageControl }
+    var result: Element?
+    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &result) == .success,
+          let hit = result, descendants(hit, of: surface) else { throw Stop.manageControl }
+    let parent = element(caption, kAXParentAttribute)
+    let onParent = parent.map { CFEqual(hit, $0) && !CFEqual(hit, surface) && role(hit) == "AXGroup" } ?? false
+    guard CFEqual(hit, caption) || descendants(hit, of: caption) || onParent,
+          let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+          else { throw Stop.manageControl }
+    try checkFocus()
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+}
 func waitForUI() { Thread.sleep(forTimeInterval: 0.10) }
 func wait<T>(_ error: Stop, _ seconds: Double = 3.0, _ check: () throws -> T?) throws -> T {
     let until = ProcessInfo.processInfo.systemUptime + seconds
@@ -155,13 +186,14 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     let name = text(original, kAXTitleAttribute)
     guard !name.isEmpty else { throw Stop.notRoom }
     let identity = sameWindowID(pid: pid, window: original, title: name)
-    try press(roomItem)
+    do { try press(roomItem) } catch { throw Stop.settingsOpen }
 
-    let settingsWindow: Element = try wait(.controls) {
+    let settingsWindow: Element = try wait(.settingsSurface, 5) {
         let w = try focused()
         guard !CFEqual(w, original) else { return nil }
         let nodes = controls(w)
-        guard namedControl(nodes, ["AXButton", "AXRadioButton", "AXTab"], manage) != nil ||
+        guard manageCaption(nodes) != nil ||
+                namedControl(nodes, ["AXButton", "AXRadioButton", "AXTab"], manage) != nil ||
                 namedControl(nodes, ["AXButton"], exportText) != nil else { return nil }
         return w
     }
@@ -170,16 +202,19 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     }
     let settingNodes = controls(settingsWindow)
     if namedControl(settingNodes, ["AXButton"], exportText) == nil {
-        guard let tab = namedControl(settingNodes, ["AXButton", "AXRadioButton", "AXTab"], manage) else { throw Stop.controls }
         try settingsFocused()
-        try press(tab)
+        if let tab = namedControl(settingNodes, ["AXButton", "AXRadioButton", "AXTab"], manage) {
+            do { try press(tab) } catch { throw Stop.manageControl }
+        } else if let caption = manageCaption(settingNodes) {
+            try clickManageCaption(caption, on: settingsWindow, app: app, checkFocus: settingsFocused)
+        } else { throw Stop.manageControl }
     }
-    let toDisk: Element = try wait(.controls) {
+    let toDisk: Element = try wait(.exportControl, 5) {
         try settingsFocused()
         return namedControl(controls(settingsWindow), ["AXButton"], exportText)
     }
     try settingsFocused()
-    try press(toDisk)
+    do { try press(toDisk) } catch { throw Stop.exportAction }
 
     // AppKit presents NSSavePanel either as a sheet or a separate dialog. Only
     // trust a new surface with a named Save button and editable filename field.
@@ -199,7 +234,13 @@ func capture(_ folder: URL, bundle: String = kakaoID) throws -> [String: Any] {
     func panelPresent() throws {
         guard try surfaces().contains(where: { CFEqual($0, panel) || descendants($0, of: panel) }) else { throw Stop.changed }
     }
-    try panelPresent()
+    // A sheet can expose its controls before AppKit transfers keyboard focus.
+    // Check the identified panel on every poll and recheck before posting keys.
+    _ = try wait(.panel) { () -> Bool? in
+        try panelPresent()
+        guard let current = element(app, kAXFocusedUIElementAttribute), descendants(current, of: panel) else { return nil }
+        return true
+    }
     // Standard macOS Go to Folder command, on the identified NSSavePanel.
     try navigationKey(5, flags: [.maskCommand, .maskShift]) {
         try panelPresent()
